@@ -342,17 +342,9 @@ class Sprint5Tests(unittest.TestCase):
     # =================================================================
     # S5.3 — Chấm điểm và chốt điểm
     # =================================================================
-    def defense_done(self):
-        """Giả lập buổi bảo vệ đã diễn ra: lùi giờ các lượt về quá khứ."""
-        with self.SessionLocal() as db:
-            db.execute(text("UPDATE defense_sessions SET start_at = datetime(start_at, '-60 days'), "
-                            "end_at = datetime(end_at, '-60 days')"))
-            db.commit()
-
     def test_equal_roles_with_nonuniform_rubric_weights(self):
         cid = self.create()["id"]
         self.assertEqual(self.call(DEAN, "POST", f"/api/councils/{cid}/approve")[0], 200)
-        self.defense_done()
         with self.SessionLocal() as db:
             db.execute(text("UPDATE grade_rubrics SET weight=3 WHERE grader_role='COUNCIL'"))
             db.commit()
@@ -379,7 +371,6 @@ class Sprint5Tests(unittest.TestCase):
         # Chưa chốt lịch thì chưa chấm được
         self.assertEqual(self.grade(GV3, 1, 10, "ADVISOR", 8.5)[0], 403)
         self.assertEqual(self.call(DEAN, "POST", f"/api/councils/{cid}/approve")[0], 200)
-        self.defense_done()
 
         # R15: đúng người chấm; R16: phản biện không chấm điểm bảo vệ đồ án mình phản biện
         self.assertEqual(self.grade(GV3, 1, 10, "COUNCIL", 8)[0], 403)
