@@ -549,7 +549,7 @@ def update_meeting_slot(
     now = _now()
     with _writing(db):
         existing = db.execute(
-            text(f"SELECT id, lecturer_id, status, project_id FROM meeting_slots WHERE id = :sid{_lock(db)}"),
+            text(f"SELECT id, lecturer_id, start_at, status, project_id FROM meeting_slots WHERE id = :sid{_lock(db)}"),
             {"sid": slot_id},
         ).mappings().first()
         if not existing:
@@ -561,6 +561,12 @@ def update_meeting_slot(
         if existing["status"] == "CANCELLED":
             raise _http(status.HTTP_400_BAD_REQUEST, "Không thể chỉnh sửa lịch họp đã hủy")
 
+        existing_start = _parse_dt(existing["start_at"])
+        if existing_start is not None and existing_start <= now:
+            raise _http(status.HTTP_400_BAD_REQUEST, "Không thể chỉnh sửa lịch họp đã bắt đầu hoặc đã qua")
+        if payload.start_at <= now:
+            raise _http(status.HTTP_400_BAD_REQUEST, "Chỉ có thể cập nhật khung lịch họp sang thời gian trong tương lai")
+
         if payload.mode == "OFFLINE":
             _require_active_room(db, payload.room_id)
         conflict_reason, cancelled_id = _check_interval_conflict(
@@ -569,10 +575,15 @@ def update_meeting_slot(
         if conflict_reason:
             raise _http(status.HTTP_409_CONFLICT, conflict_reason)
         if cancelled_id is not None:
-            raise _http(
-                status.HTTP_409_CONFLICT,
-                f"Đã có slot khác ở thời điểm {payload.start_at.strftime('%H:%M')}",
-            )
+            cancelled = db.execute(
+                text(f"SELECT project_id, status FROM meeting_slots WHERE id = :id{_lock(db)}"),
+                {"id": cancelled_id},
+            ).mappings().first()
+            if not cancelled or cancelled["status"] != "CANCELLED":
+                raise _http(status.HTTP_409_CONFLICT, "Lịch họp đã thay đổi, vui lòng tải lại")
+            if cancelled["project_id"] is not None:
+                require_writable_semester(db, project_id=cancelled["project_id"])
+            db.execute(text("DELETE FROM meeting_slots WHERE id = :id"), {"id": cancelled_id})
 
         db.execute(
             text("""
