@@ -931,6 +931,31 @@ class Sprint4Tests(unittest.TestCase):
         self.assertEqual(self.call(STAFF, "GET", "/api/councils")[1]["unscheduled_projects"], 1)
         self.assertEqual(self.call(GV_CS, "PATCH", path, confirm)[0], 200)
 
+    #backend lưu đúng, chỉ preview frontend sai
+    def test_bulk_monthly_milestones_clamps_month_end_dates(self):
+        code, ms_2027 = self.call(
+            GV_CS,
+            "POST",
+            "/api/projects/1/milestones/bulk",
+            {"milestone_type": "MONTHLY", "start_date": "2027-01-31", "count": 4, "title_prefix": "Tháng"},
+        )
+        self.assertEqual(code, 201, ms_2027)
+        self.assertEqual(
+            [m["due_date"] for m in ms_2027],
+            ["2027-01-31", "2027-02-28", "2027-03-31", "2027-04-30"],
+        )
+        # Năm nhuận 2028 và chuyển năm 2026 -> 2027
+        code, ms_leap = self.call(
+            GV_CS,
+            "POST",
+            "/api/projects/1/milestones/bulk",
+            {"milestone_type": "MONTHLY", "start_date": "2028-01-31", "count": 3, "start_index": 5},
+        )
+        self.assertEqual(code, 201, ms_leap)
+        self.assertEqual(
+            [m["due_date"] for m in ms_leap],
+            ["2028-01-31", "2028-02-29", "2028-03-31"],
+        )
 
 if __name__ == "__main__":
     unittest.main()
