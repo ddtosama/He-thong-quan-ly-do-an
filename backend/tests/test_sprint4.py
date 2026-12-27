@@ -931,6 +931,85 @@ class Sprint4Tests(unittest.TestCase):
         self.assertEqual(self.call(STAFF, "GET", "/api/councils")[1]["unscheduled_projects"], 1)
         self.assertEqual(self.call(GV_CS, "PATCH", path, confirm)[0], 200)
 
+    def test_update_meeting_slot_future_guards_and_cancelled_slot(self):
+        future_a = (datetime.now() + timedelta(days=3)).replace(hour=9, minute=0, second=0, microsecond=0)
+        future_b = future_a + timedelta(hours=1)
+        future_c = future_a + timedelta(hours=2)
+        past_start = (datetime.now() - timedelta(hours=2)).replace(second=0, microsecond=0)
+
+        def slot_payload(start_dt: datetime, link: str = "https://meet.google.com/upd"):
+            return {
+                "start_at": start_dt.strftime(FMT),
+                "end_at": (start_dt + timedelta(minutes=30)).strftime(FMT),
+                "mode": "ONLINE",
+                "meeting_link": link,
+                "agenda": "Trao đổi tiến độ",
+            }
+        
+        code, slot_a = self.call(GV_CS, "POST", "/api/meeting-slots", slot_payload(future_a, "https://meet.google.com/a"))
+        self.assertEqual(code, 201, slot_a)
+        code, slot_b = self.call(GV_CS, "POST", "/api/meeting-slots", slot_payload(future_b, "https://meet.google.com/b"))
+        self.assertEqual(code, 201, slot_b)
+        code, slot_c = self.call(GV_CS, "POST", "/api/meeting-slots", slot_payload(future_c, "https://meet.google.com/c"))
+        self.assertEqual(code, 201, slot_c)
+
+        # Không được dời slot tương lai về quá khứ
+        self.assertEqual(self.call(GV_CS, "PUT", f"/api/meeting-slots/{slot_a['id']}", slot_payload(past_start))[0], 400)
+
+        # Không được sửa slot đã bắt đầu / đã qua
+        with self.SessionLocal() as db:
+            db.execute(
+                text("INSERT INTO meeting_slots (lecturer_id, start_at, end_at, mode, meeting_link, status) VALUES (3, :s, :e, 'ONLINE', 'https://meet.google.com/past', 'AVAILABLE')"),
+                {"s": past_start.strftime(FMT), "e": (past_start + timedelta(minutes=30)).strftime(FMT)},
+            )
+            past_slot_id = db.execute(text("SELECT MAX(id) FROM meeting_slots")).scalar()
+            db.commit()
+        self.assertEqual(self.call(GV_CS, "PUT", f"/api/meeting-slots/{past_slot_id}", slot_payload(future_a + timedelta(days=1)))[0], 400)
+
+        # Trùng slot đang hoạt động -> 409
+        self.assertEqual(self.call(GV_CS, "PUT", f"/api/meeting-slots/{slot_a['id']}", slot_payload(future_b))[0], 409)
+
+        # Dời slot trống đè lên slot CANCELLED -> 200, xóa dòng CANCELLED cũ
+        self.assertEqual(self.call(SV_A, "POST", f"/api/meeting-slots/{slot_b['id']}/book", {})[0], 200)
+        code, cancelled_b = self.call(GV_CS, "DELETE", f"/api/meeting-slots/{slot_b['id']}")
+        self.assertEqual(code, 200, cancelled_b)
+        self.assertEqual(cancelled_b["status"], "CANCELLED")
+
+        code, moved_a = self.call(GV_CS, "PUT", f"/api/meeting-slots/{slot_a['id']}", slot_payload(future_b, "https://meet.google.com/a-moved"))
+        self.assertEqual(code, 200, moved_a)
+        self.assertEqual(moved_a["id"], slot_a["id"])
+        self.assertEqual(moved_a["start_at"].replace("T", " ")[:19], future_b.strftime(FMT))
+        with self.SessionLocal() as db:
+            old_b = db.execute(text("SELECT 1 FROM meeting_slots WHERE id = :id"), {"id": slot_b["id"]}).first()
+            self.assertIsNone(old_b)
+
+        # Dời slot ĐÃ ĐẶT đè lên slot CANCELLED khác -> giữ nguyên project_id / booked_by và thông báo nhóm
+        self.assertEqual(self.call(SV_A, "POST", f"/api/meeting-slots/{slot_a['id']}/book", {})[0], 200)
+        self.assertEqual(self.call(SV_D, "POST", f"/api/meeting-slots/{slot_c['id']}/book", {})[0], 200)
+        self.assertEqual(self.call(GV_CS, "DELETE", f"/api/meeting-slots/{slot_c['id']}")[0], 200)
+
+        code, moved_booked = self.call(GV_CS, "PUT", f"/api/meeting-slots/{slot_a['id']}", slot_payload(future_c, "https://meet.google.com/a-booked"))
+        self.assertEqual(code, 200, moved_booked)
+        self.assertEqual(moved_booked["status"], "BOOKED")
+        self.assertEqual(moved_booked["project_id"], 1)
+        self.assertEqual(moved_booked["booked_by"], 10)
+        self.assertIn("MEETING_UPDATED", self.notifications(10))
+        self.assertIn("MEETING_UPDATED", self.notifications(11))
+
+        # Không được đè lên slot CANCELLED thuộc đồ án của học kỳ đã lưu trữ
+        archived_start = (future_a + timedelta(days=2)).replace(hour=14, minute=0, second=0, microsecond=0)
+        with self.SessionLocal() as db:
+            db.execute(text("INSERT INTO semesters (id, code, name, start_date, end_date, is_current) VALUES (99, '20201', 'HK cũ', '2020-01-01', '2020-06-01', 0)"))
+            db.execute(text("INSERT INTO thesis_periods (id, semester_id, name) VALUES (99, 99, 'Đợt cũ')"))
+            db.execute(text("INSERT INTO topics (id, period_id, department_id, lecturer_id, title, description, max_students, status) VALUES (99, 99, 1, 3, 'Đề tài cũ', 'Mô tả đề tài cũ đủ hai mươi ký tự', 1, 'CLOSED')"))
+            db.execute(text("INSERT INTO thesis_projects (id, topic_id, period_id, advisor_id, status) VALUES (99, 99, 99, 3, 'DEFENDED')"))
+            db.execute(text("INSERT INTO thesis_project_members (project_id, student_id, period_id) VALUES (99, 14, 99)"))
+            db.execute(
+                text("INSERT INTO meeting_slots (lecturer_id, start_at, end_at, mode, meeting_link, status, project_id, booked_by, booked_at) VALUES (3, :s, :e, 'ONLINE', 'https://meet.google.com/old', 'CANCELLED', 99, 14, :s)"),
+                {"s": archived_start.strftime(FMT), "e": (archived_start + timedelta(minutes=30)).strftime(FMT)},
+            )
+            db.commit()
+        self.assertEqual(self.call(GV_CS, "PUT", f"/api/meeting-slots/{slot_a['id']}", slot_payload(archived_start))[0], 409)
 
 if __name__ == "__main__":
     unittest.main()
