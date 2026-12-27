@@ -395,15 +395,25 @@
         const f = form.elements;
         let prefixTouched = false;
 
+        function addMonths(base, offset) {
+            const total = base.getMonth() + offset;
+            const year = base.getFullYear() + Math.floor(total / 12);
+            const month = ((total % 12) + 12) % 12;
+            const maxDay = new Date(year, month + 1, 0).getDate();
+            return new Date(year, month, Math.min(base.getDate(), maxDay));
+        }
+
         function plan() {
             const count = Math.min(20, Math.max(0, Number(f.count.value) || 0));
             const start = Math.max(1, Number(f.start_number.value) || 1);
             const out = [];
             if (!f.first_due_date.value) return out;
+            const base = GPM.toDate(f.first_due_date.value);
+            if (!base) return out;
             for (let i = 0; i < count; i += 1) {
-                const d = GPM.toDate(f.first_due_date.value);
-                if (f.milestone_type.value === "MONTHLY") d.setMonth(d.getMonth() + i);
-                else d.setDate(d.getDate() + 7 * i);
+                const d = f.milestone_type.value === "MONTHLY"
+                    ? addMonths(base, i)
+                    : new Date(base.getFullYear(), base.getMonth(), base.getDate() + 7 * i);
                 out.push({ title: `${f.title_prefix.value.trim() || "Mốc"} ${start + i}`, due: d });
             }
             return out;
